@@ -1,0 +1,84 @@
+pragma language_version 0.23;
+import CompactStandardLibrary;
+
+export ledger poolLiquidity: Uint<64>;
+export ledger creditCommitments: Map<Bytes<32>, Bytes<32>>;
+export ledger nullifiers: Set<Bytes<32>>;
+
+constructor(initialLiquidity: Uint<64>) {
+    poolLiquidity = disclose(initialLiquidity);
+}
+
+// Private ZK score computation witness
+witness computeCreditScore(
+    monthlyIncome: Uint<64>,
+    outstandingDebt: Uint<64>,
+    defaultsCount: Uint<32>,
+    repaymentHistoryLength: Uint<32>
+): Uint<32>;
+
+// ZK Circuit: Submit Credit Proof
+export circuit submitCreditProof(
+    credentialId: Bytes<32>,
+    monthlyIncome: Uint<64>,
+    outstandingDebt: Uint<64>,
+    defaultsCount: Uint<32>,
+    repaymentHistoryLength: Uint<32>,
+    _secret: Bytes<32>
+): [] {
+    // Generate nullifier from credential ID + user secret key to prevent reuse
+    const nullifier = persistentCommit<Bytes<32>>(credentialId, _secret);
+    assert(!nullifiers.member(disclose(nullifier)), "Credential has already been verified/reused");
+    nullifiers.insert(disclose(nullifier));
+
+    // Call witness to calculate credit score privately
+    const score = computeCreditScore(monthlyIncome, outstandingDebt, defaultsCount, repaymentHistoryLength);
+
+    // Enforce passing criteria inside ZK boundary
+    assert(score >= 600, "Credit score must be at least 600");
+    assert(defaultsCount == 0, "Applicant must have zero defaults");
+
+    // Commit to the credit state privately on the ledger
+    const pubKey = getDappPublicKey(_secret);
+    const bidderId = disclose(pubKey);
+    const commitment = persistentCommit<Bytes<32>>(score as Bytes<32>, _secret);
+
+    creditCommitments.insert(bidderId, disclose(commitment));
+}
+
+// ZK Circuit: Undercollateralized Loan Request
+export circuit requestLoan(
+    amount: Uint<64>,
+    userAddress: UserAddress,
+    score: Uint<32>,
+    _secret: Bytes<32>
+): [] {
+    const pubKey = getDappPublicKey(_secret);
+    const bidderId = disclose(pubKey);
+
+    // Enforce user has a valid verified credit commitment on-chain
+    assert(creditCommitments.member(bidderId), "No verified credit commitment found");
+    const commitment = creditCommitments.lookup(bidderId);
+
+    // Verify user actually knows the secret and score matches original verification
+    const expectedCommitment = persistentCommit<Bytes<32>>(score as Bytes<32>, _secret);
+    assert(commitment == disclose(expectedCommitment), "Verification commitment mismatch");
+
+    // Enforce lending pool liquidity checks
+    assert(poolLiquidity >= disclose(amount), "Insufficient pool liquidity");
+    
+    // Reduce liquidity
+    poolLiquidity = poolLiquidity - disclose(amount);
+
+    // Release unshielded funds to the borrower address
+    sendUnshielded(
+        nativeToken(),
+        disclose(amount) as Uint<128>,
+        right<ContractAddress, UserAddress>(disclose(userAddress))
+    );
+}
+
+// Helper to derive stable DApp identity from user's secret key
+circuit getDappPublicKey(_secret: Bytes<32>): Bytes<32> {
+    return persistentHash<Vector<2, Bytes<32>>>([pad(32, "creditveil:pk:"), _secret]);
+}

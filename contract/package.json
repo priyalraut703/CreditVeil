@@ -1,0 +1,12 @@
+{
+  "name": "@private-reserve-auction/contract",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "compact": "compact compile src/creditveil.compact src/managed/creditveil"
+  },
+  "devDependencies": {
+    "@midnight-ntwrk/compact-runtime": "0.16.0"
+  }
+}
